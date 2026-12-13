@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hmac
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -13,11 +14,12 @@ from missed_calls.config import AppSettings
 from missed_calls.exceptions import (
     CompanyNotFoundError,
     MissedCallNotFoundError,
-    SmsDeliveryError,
     ValidationError,
+    WebhookAuthError,
 )
 from missed_calls.gateways import MockSmsGateway, PanelEmployeeNotifier
 from missed_calls.models import CallEvent, CallStatus
+from missed_calls.rate_limiter import SmsRateLimiter
 from missed_calls.repositories import (
     SqliteCompanyRepository,
     SqliteDatabase,
@@ -54,6 +56,14 @@ class MarkHandledPayload(BaseModel):
     employee_name: str = Field(..., min_length=1, examples=["Anna Nowak"])
 
 
+def _verify_webhook_secret(provided: Optional[str], expected: str) -> None:
+    """Weryfikuje nagłówek X-Webhook-Secret w czasie stałym (ochrona przed timing attack)."""
+    if not expected:
+        return
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise WebhookAuthError("Nieprawidłowy lub brakujący nagłówek X-Webhook-Secret.")
+
+
 def create_app(
     settings: Optional[AppSettings] = None,
     sms_gateway: Optional[MockSmsGateway] = None,
@@ -65,11 +75,16 @@ def create_app(
     call_repo = SqliteMissedCallRepository(database)
     gateway = sms_gateway or MockSmsGateway()
     notifier = PanelEmployeeNotifier()
+    rate_limiter = SmsRateLimiter(
+        call_repo=call_repo,
+        cooldown_minutes=app_settings.sms_cooldown_minutes,
+    )
     service = MissedCallService(
         company_repo=company_repo,
         call_repo=call_repo,
         sms_gateway=gateway,
         notifier=notifier,
+        rate_limiter=rate_limiter,
     )
 
     app = FastAPI(
@@ -133,8 +148,14 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/v1/webhooks/call-event")
-    def receive_call_webhook(payload: CallWebhookPayload) -> dict[str, object]:
+    def receive_call_webhook(
+        payload: CallWebhookPayload,
+        x_webhook_secret: Optional[str] = Header(
+            default=None, alias="X-Webhook-Secret"
+        ),
+    ) -> dict[str, object]:
         try:
+            _verify_webhook_secret(x_webhook_secret, app_settings.webhook_secret)
             event = CallEvent(
                 company_phone_number=payload.company_phone_number,
                 caller_number=payload.caller_number,
@@ -151,12 +172,12 @@ def create_app(
                 "sms_status": record.sms_status.value,
                 "handling_status": record.handling_status.value,
             }
+        except WebhookAuthError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
         except ValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except CompanyNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except SmsDeliveryError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.get("/api/v1/companies/{company_id}/missed-calls")
     def get_missed_calls(company_id: str) -> list[dict[str, object]]:

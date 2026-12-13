@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from missed_calls.exceptions import SmsDeliveryError
 from missed_calls.models import EmployeeNotification, SmsResult
+from missed_calls.validators import mask_phone_number
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,11 @@ class MockSmsGateway:
             provider_message_id=f"sms-{uuid.uuid4().hex[:10]}",
         )
         self.sent_messages.append(result)
-        logger.info("SMS wysłany do %s (id=%s)", recipient, result.provider_message_id)
+        logger.info(
+            "SMS wysłany do %s (id=%s)",
+            mask_phone_number(recipient),
+            result.provider_message_id,
+        )
         return result
 
 

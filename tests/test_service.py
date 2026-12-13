@@ -1,6 +1,7 @@
 """Testy jednostkowe serwisu MissedCallService (scenariusze TC-01..TC-05)."""
 
 from datetime import datetime, timedelta, timezone
+import logging
 
 import pytest
 
@@ -12,6 +13,7 @@ from missed_calls.models import (
     HandlingStatus,
     SmsDeliveryStatus,
 )
+from missed_calls.rate_limiter import SmsRateLimiter
 from missed_calls.repositories import (
     SqliteCompanyRepository,
     SqliteDatabase,
@@ -182,3 +184,74 @@ def test_negative_ring_duration_raises_validation_error(service_bundle) -> None:
                 ring_duration_seconds=-1,
             )
         )
+
+
+def test_sms_gateway_failure_records_call_and_sends_high_priority_alert(
+    service_bundle,
+) -> None:
+    service, gateway, notifier = service_bundle
+    gateway.should_fail = True
+
+    record = service.handle_call_event(
+        CallEvent(
+            company_phone_number="+48501000111",
+            caller_number="+48600777888",
+            status=CallStatus.MISSED,
+            ring_duration_seconds=25,
+        )
+    )
+
+    assert record is not None
+    assert record.sms_status == SmsDeliveryStatus.FAILED
+    notifications = notifier.list_notifications("restauracja-1")
+    assert len(notifications) == 1
+    assert notifications[0].priority == "HIGH"
+    assert "PILNE" in notifications[0].message
+
+
+def test_logs_never_contain_full_caller_phone_number(service_bundle, caplog) -> None:
+    service, _, _ = service_bundle
+    full_number = "+48600123456"
+
+    with caplog.at_level(logging.INFO):
+        service.handle_call_event(
+            CallEvent(
+                company_phone_number="+48501000111",
+                caller_number=full_number,
+                status=CallStatus.MISSED,
+                ring_duration_seconds=25,
+            )
+        )
+
+    assert full_number not in caplog.text
+    assert "+48 *** *** 456" in caplog.text
+
+
+def test_rate_limiter_supports_custom_cooldown_window() -> None:
+    db = SqliteDatabase(":memory:")
+    company_repo = SqliteCompanyRepository(db)
+    call_repo = SqliteMissedCallRepository(db)
+    gateway = MockSmsGateway()
+    notifier = PanelEmployeeNotifier()
+    limiter = SmsRateLimiter(call_repo, cooldown_minutes=15)
+    service = MissedCallService(
+        company_repo, call_repo, gateway, notifier, rate_limiter=limiter
+    )
+    service.configure_company("firma-1", "Warsztat", "+48501111222", 20)
+
+    t0 = datetime(2026, 12, 13, 14, 0, tzinfo=timezone.utc)
+    first = service.handle_call_event(
+        CallEvent("+48501111222", "+48600111999", CallStatus.MISSED, 25, t0)
+    )
+    second = service.handle_call_event(
+        CallEvent(
+            "+48501111222",
+            "+48600111999",
+            CallStatus.MISSED,
+            25,
+            t0 + timedelta(minutes=16),
+        )
+    )
+    assert first is not None and first.sms_status == SmsDeliveryStatus.SENT
+    assert second is not None and second.sms_status == SmsDeliveryStatus.SENT
+    db.close()
