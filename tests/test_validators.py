@@ -5,6 +5,7 @@ import pytest
 from missed_calls.exceptions import ValidationError
 from missed_calls.validators import (
     is_private_number,
+    mask_phone_number,
     normalize_polish_phone,
     validate_ring_timeout,
     validate_sms_template,
@@ -29,6 +30,11 @@ class TestPhoneValidation:
 
     def test_recognizes_regular_number_as_not_private(self) -> None:
         assert is_private_number("+48600111222") is False
+
+    def test_masks_phone_number_for_rodo_safe_logging(self) -> None:
+        assert mask_phone_number("+48600111222") == "+48 *** *** 222"
+        assert mask_phone_number("PRIVATE") == "PRIVATE"
+        assert mask_phone_number(None) == "PRIVATE"
 
 
 class TestRingTimeoutAndTemplateValidation:

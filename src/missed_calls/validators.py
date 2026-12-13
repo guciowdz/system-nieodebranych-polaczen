@@ -23,6 +23,21 @@ def is_private_number(phone_number: Optional[str]) -> bool:
     return phone_number.strip().upper() in _PRIVATE_CALLER_MARKERS
 
 
+def mask_phone_number(phone_number: Optional[str]) -> str:
+    """Maskuje numer telefonu na potrzeby logów zgodnie z RODO (SNP-47, DoD #5).
+
+    Przykład: ``+48600111222`` -> ``+48 *** *** 222``.
+    """
+    if is_private_number(phone_number):
+        return "PRIVATE"
+    raw = (phone_number or "").strip()
+    digits = re.sub(r"\D", "", raw)
+    if len(digits) >= 3:
+        prefix = "+48 " if raw.startswith("+48") or len(digits) == 11 else ""
+        return f"{prefix}*** *** {digits[-3:]}"
+    return "***"
+
+
 def normalize_polish_phone(phone_number: str) -> str:
     """Waliduje i normalizuje polski numer telefonu do formatu +48XXXXXXXXX (SNP-8).
 

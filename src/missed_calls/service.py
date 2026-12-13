@@ -29,6 +29,7 @@ from missed_calls.models import (
 )
 from missed_calls.validators import (
     is_private_number,
+    mask_phone_number,
     normalize_polish_phone,
     validate_ring_timeout,
     validate_sms_template,
@@ -117,7 +118,7 @@ class MissedCallService:
                 sms_status = SmsDeliveryStatus.SKIPPED_RATE_LIMIT
                 logger.info(
                     "Pominięto SMS (limit 30 min) dla numeru %s w firmie %s",
-                    normalized_caller,
+                    mask_phone_number(normalized_caller),
                     company.company_id,
                 )
             else:
@@ -125,7 +126,7 @@ class MissedCallService:
                 sms_status = SmsDeliveryStatus.SENT
                 logger.info(
                     "Wysłano automatyczny SMS do %s dla firmy %s",
-                    normalized_caller,
+                    mask_phone_number(normalized_caller),
                     company.company_id,
                 )
 
