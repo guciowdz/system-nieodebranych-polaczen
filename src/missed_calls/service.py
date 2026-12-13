@@ -206,13 +206,19 @@ class MissedCallService:
             message=message,
             created_at=record.occurred_at,
             priority=priority,
+            target_url=f"/api/v1/companies/{record.company_id}/missed-calls",
         )
 
-    def list_missed_calls(self, company_id: str) -> list[MissedCallRecord]:
-        """Zwraca listę nieodebranych połączeń dla panelu pracownika (SNP-12)."""
+    def list_missed_calls(
+        self, company_id: str, only_pending: bool = False
+    ) -> list[MissedCallRecord]:
+        """Zwraca listę nieodebranych połączeń dla panelu pracownika (SNP-12, SNP-13)."""
         if self._company_repo.get_by_id(company_id) is None:
             raise CompanyNotFoundError(f"Nie znaleziono firmy o ID '{company_id}'.")
-        return self._call_repo.list_by_company(company_id)
+        records = self._call_repo.list_by_company(company_id)
+        if only_pending:
+            return [r for r in records if r.handling_status == HandlingStatus.PENDING]
+        return records
 
     def mark_call_as_handled(
         self, call_id: str, employee_name: str

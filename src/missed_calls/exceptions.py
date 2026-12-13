@@ -25,3 +25,7 @@ class SmsDeliveryError(MissedCallModuleError):
 
 class WebhookAuthError(MissedCallModuleError):
     """Zgłaszany przy nieautoryzowanym wywołaniu webhooka operatora."""
+
+
+class AuthError(MissedCallModuleError):
+    """Zgłaszany przy błędnych danych logowania lub nieważnej sesji (SNP-11)."""

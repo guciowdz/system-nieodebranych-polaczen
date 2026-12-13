@@ -94,3 +94,17 @@ class EmployeeNotification:
     message: str
     created_at: datetime
     priority: str = "NORMAL"
+    target_url: str = ""
+
+
+@dataclass(frozen=True)
+class UserAccount:
+    """Konto użytkownika (właściciela, pracownika lub administratora — SNP-10, SNP-11)."""
+
+    user_id: str
+    email: str
+    company_id: str
+    company_name: str
+    role: str
+    is_active: bool
+    created_at: datetime
