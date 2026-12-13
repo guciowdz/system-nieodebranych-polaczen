@@ -10,6 +10,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from missed_calls.auth import AuthService, build_auth_router
 from missed_calls.config import AppSettings
 from missed_calls.exceptions import (
     CompanyNotFoundError,
@@ -89,13 +90,16 @@ def create_app(
 
     api_app = FastAPI(
         title="System obsługi nieodebranych połączeń (SNP)",
-        version="0.2.0",
+        version="0.3.0",
         description=(
             "Moduł wykrywania nieodebranych połączeń, automatycznych SMS-ów "
             "i panelu pracownika."
         ),
     )
+    auth_service = AuthService(database)
+    api_app.include_router(build_auth_router(auth_service))
     api_app.state.service = service
+    api_app.state.auth_service = auth_service
     api_app.state.sms_gateway = gateway
     api_app.state.database = database
 
@@ -186,9 +190,11 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @api_app.get("/api/v1/companies/{company_id}/missed-calls")
-    def get_missed_calls(company_id: str) -> list[dict[str, object]]:
+    def get_missed_calls(
+        company_id: str, only_pending: bool = False
+    ) -> list[dict[str, object]]:
         try:
-            records = service.list_missed_calls(company_id)
+            records = service.list_missed_calls(company_id, only_pending=only_pending)
             return [
                 {
                     "call_id": r.call_id,
@@ -230,6 +236,7 @@ def create_app(
                     "caller_display": n.caller_display,
                     "message": n.message,
                     "priority": n.priority,
+                    "target_url": n.target_url,
                     "created_at": n.created_at.isoformat(),
                 }
                 for n in items
