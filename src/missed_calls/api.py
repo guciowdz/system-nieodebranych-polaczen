@@ -87,16 +87,19 @@ def create_app(
         rate_limiter=rate_limiter,
     )
 
-    app = FastAPI(
+    api_app = FastAPI(
         title="System obsługi nieodebranych połączeń (SNP)",
         version="0.2.0",
-        description="Moduł wykrywania nieodebranych połączeń, automatycznych SMS-ów i panelu pracownika.",
+        description=(
+            "Moduł wykrywania nieodebranych połączeń, automatycznych SMS-ów "
+            "i panelu pracownika."
+        ),
     )
-    app.state.service = service
-    app.state.sms_gateway = gateway
-    app.state.database = database
+    api_app.state.service = service
+    api_app.state.sms_gateway = gateway
+    api_app.state.database = database
 
-    @app.get("/", response_class=HTMLResponse)
+    @api_app.get("/", response_class=HTMLResponse)
     def panel_home() -> str:
         return """<!DOCTYPE html>
 <html lang="pl">
@@ -123,11 +126,11 @@ def create_app(
 </body>
 </html>"""
 
-    @app.get("/health")
+    @api_app.get("/health")
     def healthcheck() -> dict[str, str]:
         return {"status": "ok", "env": app_settings.environment}
 
-    @app.put("/api/v1/companies")
+    @api_app.put("/api/v1/companies")
     def upsert_company(payload: CompanyConfigPayload) -> dict[str, object]:
         try:
             company = service.configure_company(
@@ -147,7 +150,7 @@ def create_app(
         except ValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @app.post("/api/v1/webhooks/call-event")
+    @api_app.post("/api/v1/webhooks/call-event")
     def receive_call_webhook(
         payload: CallWebhookPayload,
         x_webhook_secret: Optional[str] = Header(
@@ -165,7 +168,10 @@ def create_app(
             )
             record = service.handle_call_event(event)
             if record is None:
-                return {"recorded": False, "reason": "Połączenie nie spełnia kryteriów nieodebranego."}
+                return {
+                    "recorded": False,
+                    "reason": "Połączenie nie spełnia kryteriów nieodebranego.",
+                }
             return {
                 "recorded": True,
                 "call_id": record.call_id,
@@ -179,7 +185,7 @@ def create_app(
         except CompanyNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @app.get("/api/v1/companies/{company_id}/missed-calls")
+    @api_app.get("/api/v1/companies/{company_id}/missed-calls")
     def get_missed_calls(company_id: str) -> list[dict[str, object]]:
         try:
             records = service.list_missed_calls(company_id)
@@ -198,7 +204,7 @@ def create_app(
         except CompanyNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @app.post("/api/v1/missed-calls/{call_id}/handle")
+    @api_app.post("/api/v1/missed-calls/{call_id}/handle")
     def mark_handled(call_id: str, payload: MarkHandledPayload) -> dict[str, object]:
         try:
             record = service.mark_call_as_handled(call_id, payload.employee_name)
@@ -213,7 +219,7 @@ def create_app(
         except MissedCallNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @app.get("/api/v1/companies/{company_id}/notifications")
+    @api_app.get("/api/v1/companies/{company_id}/notifications")
     def get_notifications(company_id: str) -> list[dict[str, object]]:
         try:
             items = service.list_notifications(company_id)
@@ -231,7 +237,7 @@ def create_app(
         except CompanyNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    return app
+    return api_app
 
 
 app = create_app()

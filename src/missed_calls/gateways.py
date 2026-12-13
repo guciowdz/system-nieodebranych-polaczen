@@ -21,6 +21,7 @@ class MockSmsGateway:
         self.sent_messages: list[SmsResult] = []
 
     def send_sms(self, recipient: str, message: str) -> SmsResult:
+        """Wysyła (symuluje) wiadomość SMS i zapisuje wynik z zamaskowanym numerem."""
         if self.should_fail:
             raise SmsDeliveryError("Bramka SMS tymczasowo niedostępna.")
 
@@ -46,6 +47,7 @@ class PanelEmployeeNotifier:
         self._notifications: list[EmployeeNotification] = []
 
     def notify(self, notification: EmployeeNotification) -> None:
+        """Dodaje nowe powiadomienie na początek listy pracownika."""
         self._notifications.insert(0, notification)
         logger.info(
             "Powiadomienie %s dla firmy %s (priorytet=%s)",
@@ -55,6 +57,7 @@ class PanelEmployeeNotifier:
         )
 
     def list_notifications(self, company_id: str) -> list[EmployeeNotification]:
+        """Zwraca listę powiadomień dla wskazanej firmy."""
         return [
             item for item in self._notifications if item.company_id == company_id
         ]
