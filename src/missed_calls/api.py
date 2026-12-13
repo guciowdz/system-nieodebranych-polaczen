@@ -1,4 +1,4 @@
-"""Warstwa REST API (FastAPI) oraz prosty panel pracownika dla modułu missed_calls."""
+"""Warstwa REST API (FastAPI) dla systemu obsługi nieodebranych połączeń."""
 
 from __future__ import annotations
 
@@ -6,12 +6,13 @@ from datetime import datetime, timezone
 import hmac
 from typing import Optional
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import APIRouter, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from missed_calls import __version__
 from missed_calls.auth import AuthService, build_auth_router
-from missed_calls.config import AppSettings
+from missed_calls.config import AppSettings, DEFAULT_SMS_TEMPLATE
 from missed_calls.exceptions import (
     CompanyNotFoundError,
     MissedCallNotFoundError,
@@ -28,21 +29,67 @@ from missed_calls.repositories import (
 )
 from missed_calls.service import MissedCallService
 
+_PANEL_HTML = """<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <title>System nieodebranych połączeń — Panel</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      max-width: 820px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      color: #1b263b;
+    }
+    .card {
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      padding: 1rem 1.25rem;
+    }
+    code {
+      background: #f3f4f6;
+      padding: 0.15rem 0.35rem;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <h1>System obsługi nieodebranych połączeń (SNP)</h1>
+  <div class="card">
+    <p>Dokumentacja REST API dostępna pod adresem <a href="/docs">/docs</a>.</p>
+    <ul>
+      <li><code>POST /api/v1/auth/register</code> i <code>/login</code> — konto właściciela</li>
+      <li><code>PUT /api/v1/companies</code> — konfiguracja numeru i czasu oczekiwania</li>
+      <li><code>PATCH /api/v1/companies/{company_id}/sms-template</code> — edycja treści SMS</li>
+      <li><code>POST /api/v1/webhooks/call-event</code> — zdarzenia od operatora</li>
+      <li><code>GET /api/v1/companies/{company_id}/missed-calls</code> — lista połączeń</li>
+      <li><code>GET /api/v1/companies/{company_id}/notifications</code> — powiadomienia</li>
+      <li><code>POST /api/v1/missed-calls/{call_id}/handle</code> — oznaczenie jako obsłużone</li>
+    </ul>
+  </div>
+</body>
+</html>"""
+
 
 class CompanyConfigPayload(BaseModel):
-    """Dane wejściowe do konfiguracji firmy (SNP-8, SNP-9, SNP-14)."""
+    """Dane konfiguracji firmy."""
 
     company_id: str = Field(..., min_length=1, examples=["restauracja-smak"])
     name: str = Field(..., min_length=1, examples=["Restauracja Smak"])
     phone_number: str = Field(..., examples=["+48501234567"])
     ring_timeout_seconds: int = Field(default=20, examples=[20])
-    sms_template: str = Field(
-        default="Przepraszamy, nie moglismy odebrac polaczenia. Oddzwonimy w ciagu 5 minut."
-    )
+    sms_template: str = Field(default=DEFAULT_SMS_TEMPLATE)
+
+
+class SmsTemplatePayload(BaseModel):
+    """Nowa treść automatycznego SMS-a."""
+
+    sms_template: str = Field(..., examples=[DEFAULT_SMS_TEMPLATE])
 
 
 class CallWebhookPayload(BaseModel):
-    """Dane zdarzenia przychodzącego z webhooka operatora telefonicznego (SNP-5)."""
+    """Dane zdarzenia przychodzącego z webhooka operatora telefonicznego."""
 
     company_phone_number: str = Field(..., examples=["+48501234567"])
     caller_number: Optional[str] = Field(default=None, examples=["+48600111222"])
@@ -52,89 +99,37 @@ class CallWebhookPayload(BaseModel):
 
 
 class MarkHandledPayload(BaseModel):
-    """Dane oznaczenia połączenia jako obsłużonego przez pracownika (SNP-13)."""
+    """Dane pracownika oznaczającego połączenie jako obsłużone."""
 
     employee_name: str = Field(..., min_length=1, examples=["Anna Nowak"])
 
 
 def _verify_webhook_secret(provided: Optional[str], expected: str) -> None:
-    """Weryfikuje nagłówek X-Webhook-Secret w czasie stałym (ochrona przed timing attack)."""
+    """Weryfikuje nagłówek X-Webhook-Secret w czasie stałym."""
     if not expected:
         return
     if not provided or not hmac.compare_digest(provided, expected):
         raise WebhookAuthError("Nieprawidłowy lub brakujący nagłówek X-Webhook-Secret.")
 
 
-def create_app(
-    settings: Optional[AppSettings] = None,
-    sms_gateway: Optional[MockSmsGateway] = None,
-) -> FastAPI:
-    """Fabryka aplikacji FastAPI ułatwiająca wstrzykiwanie zależności w testach."""
-    app_settings = settings or AppSettings.from_env()
-    database = SqliteDatabase(app_settings.db_path)
-    company_repo = SqliteCompanyRepository(database)
-    call_repo = SqliteMissedCallRepository(database)
-    gateway = sms_gateway or MockSmsGateway()
-    notifier = PanelEmployeeNotifier()
-    rate_limiter = SmsRateLimiter(
-        call_repo=call_repo,
-        cooldown_minutes=app_settings.sms_cooldown_minutes,
-    )
-    service = MissedCallService(
-        company_repo=company_repo,
-        call_repo=call_repo,
-        sms_gateway=gateway,
-        notifier=notifier,
-        rate_limiter=rate_limiter,
-    )
+def _build_meta_router(environment: str) -> APIRouter:
+    router = APIRouter(tags=["meta"])
 
-    api_app = FastAPI(
-        title="System obsługi nieodebranych połączeń (SNP)",
-        version="0.3.0",
-        description=(
-            "Moduł wykrywania nieodebranych połączeń, automatycznych SMS-ów "
-            "i panelu pracownika."
-        ),
-    )
-    auth_service = AuthService(database)
-    api_app.include_router(build_auth_router(auth_service))
-    api_app.state.service = service
-    api_app.state.auth_service = auth_service
-    api_app.state.sms_gateway = gateway
-    api_app.state.database = database
-
-    @api_app.get("/", response_class=HTMLResponse)
+    @router.get("/", response_class=HTMLResponse)
     def panel_home() -> str:
-        return """<!DOCTYPE html>
-<html lang="pl">
-<head>
-  <meta charset="utf-8" />
-  <title>System nieodebranych połączeń — Panel pracownika</title>
-  <style>
-    body { font-family: system-ui, sans-serif; max-width: 840px; margin: 2rem auto; padding: 0 1rem; color: #1b263b; }
-    .card { border: 1px solid #d1d5db; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
-    code { background: #f3f4f6; padding: 0.15rem 0.35rem; border-radius: 4px; }
-  </style>
-</head>
-<body>
-  <h1>System obsługi nieodebranych połączeń (SNP)</h1>
-  <div class="card">
-    <p>Moduł aktywny. Dokumentacja interaktywna REST API dostępna pod adresem <a href="/docs">/docs</a>.</p>
-    <ul>
-      <li><code>PUT /api/v1/companies</code> — konfiguracja numeru, czasu oczekiwania i treści SMS</li>
-      <li><code>POST /api/v1/webhooks/call-event</code> — odbiór zdarzenia od operatora</li>
-      <li><code>GET /api/v1/companies/{company_id}/missed-calls</code> — lista nieodebranych połączeń</li>
-      <li><code>POST /api/v1/missed-calls/{call_id}/handle</code> — oznaczenie połączenia jako obsłużone</li>
-    </ul>
-  </div>
-</body>
-</html>"""
+        return _PANEL_HTML
 
-    @api_app.get("/health")
+    @router.get("/health")
     def healthcheck() -> dict[str, str]:
-        return {"status": "ok", "env": app_settings.environment}
+        return {"status": "ok", "env": environment}
 
-    @api_app.put("/api/v1/companies")
+    return router
+
+
+def _build_company_router(service: MissedCallService) -> APIRouter:
+    router = APIRouter(prefix="/api/v1/companies", tags=["companies"])
+
+    @router.put("")
     def upsert_company(payload: CompanyConfigPayload) -> dict[str, object]:
         try:
             company = service.configure_company(
@@ -154,7 +149,30 @@ def create_app(
         except ValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @api_app.post("/api/v1/webhooks/call-event")
+    @router.patch("/{company_id}/sms-template")
+    def update_sms_template(
+        company_id: str, payload: SmsTemplatePayload
+    ) -> dict[str, object]:
+        try:
+            company = service.update_sms_template(company_id, payload.sms_template)
+            return {
+                "company_id": company.company_id,
+                "sms_template": company.sms_template,
+            }
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except CompanyNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return router
+
+
+def _build_webhook_router(
+    service: MissedCallService, webhook_secret: str
+) -> APIRouter:
+    router = APIRouter(prefix="/api/v1/webhooks", tags=["webhooks"])
+
+    @router.post("/call-event")
     def receive_call_webhook(
         payload: CallWebhookPayload,
         x_webhook_secret: Optional[str] = Header(
@@ -162,7 +180,7 @@ def create_app(
         ),
     ) -> dict[str, object]:
         try:
-            _verify_webhook_secret(x_webhook_secret, app_settings.webhook_secret)
+            _verify_webhook_secret(x_webhook_secret, webhook_secret)
             event = CallEvent(
                 company_phone_number=payload.company_phone_number,
                 caller_number=payload.caller_number,
@@ -189,12 +207,20 @@ def create_app(
         except CompanyNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @api_app.get("/api/v1/companies/{company_id}/missed-calls")
+    return router
+
+
+def _build_calls_router(service: MissedCallService) -> APIRouter:
+    router = APIRouter(prefix="/api/v1", tags=["missed-calls"])
+
+    @router.get("/companies/{company_id}/missed-calls")
     def get_missed_calls(
-        company_id: str, only_pending: bool = False
+        company_id: str, include_handled: bool = False
     ) -> list[dict[str, object]]:
         try:
-            records = service.list_missed_calls(company_id, only_pending=only_pending)
+            records = service.list_missed_calls(
+                company_id, include_handled=include_handled
+            )
             return [
                 {
                     "call_id": r.call_id,
@@ -210,7 +236,7 @@ def create_app(
         except CompanyNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @api_app.post("/api/v1/missed-calls/{call_id}/handle")
+    @router.post("/missed-calls/{call_id}/handle")
     def mark_handled(call_id: str, payload: MarkHandledPayload) -> dict[str, object]:
         try:
             record = service.mark_call_as_handled(call_id, payload.employee_name)
@@ -225,7 +251,7 @@ def create_app(
         except MissedCallNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @api_app.get("/api/v1/companies/{company_id}/notifications")
+    @router.get("/companies/{company_id}/notifications")
     def get_notifications(company_id: str) -> list[dict[str, object]]:
         try:
             items = service.list_notifications(company_id)
@@ -244,6 +270,42 @@ def create_app(
         except CompanyNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    return router
+
+
+def create_app(
+    settings: Optional[AppSettings] = None,
+    sms_gateway: Optional[MockSmsGateway] = None,
+) -> FastAPI:
+    """Tworzy instancję aplikacji FastAPI ze wstrzykniętymi zależnościami."""
+    app_settings = settings or AppSettings.from_env()
+    database = SqliteDatabase(app_settings.db_path)
+    call_repo = SqliteMissedCallRepository(database)
+    gateway = sms_gateway or MockSmsGateway()
+    service = MissedCallService(
+        company_repo=SqliteCompanyRepository(database),
+        call_repo=call_repo,
+        sms_gateway=gateway,
+        notifier=PanelEmployeeNotifier(),
+        rate_limiter=SmsRateLimiter(call_repo, app_settings.sms_cooldown_minutes),
+    )
+    auth_service = AuthService(database)
+
+    api_app = FastAPI(
+        title="System obsługi nieodebranych połączeń (SNP)",
+        version=__version__,
+        description="Wykrywanie nieodebranych połączeń, automatyczne SMS-y i panel pracownika.",
+    )
+    api_app.include_router(_build_meta_router(app_settings.environment))
+    api_app.include_router(build_auth_router(auth_service))
+    api_app.include_router(_build_company_router(service))
+    api_app.include_router(_build_webhook_router(service, app_settings.webhook_secret))
+    api_app.include_router(_build_calls_router(service))
+
+    api_app.state.service = service
+    api_app.state.auth_service = auth_service
+    api_app.state.sms_gateway = gateway
+    api_app.state.database = database
     return api_app
 
 

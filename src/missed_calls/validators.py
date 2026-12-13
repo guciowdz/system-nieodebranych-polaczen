@@ -1,4 +1,4 @@
-"""Walidacja i normalizacja danych wejściowych modułu (zasada DRY)."""
+"""Walidacja i normalizacja danych wejściowych."""
 
 from __future__ import annotations
 
@@ -10,21 +10,21 @@ from missed_calls.exceptions import ValidationError
 MIN_RING_TIMEOUT_SECONDS = 10
 MAX_RING_TIMEOUT_SECONDS = 60
 MIN_SMS_TEMPLATE_LENGTH = 10
-MAX_SMS_TEMPLATE_LENGTH = 320
+MAX_SMS_TEMPLATE_LENGTH = 160
 
 _POLISH_E164_PATTERN = re.compile(r"^\+48\d{9}$")
 _PRIVATE_CALLER_MARKERS = {"", "PRIVATE", "ANONYMOUS", "WITHHELD", "UNKNOWN"}
 
 
 def is_private_number(phone_number: Optional[str]) -> bool:
-    """Zwraca True, jeśli numer dzwoniącego jest zastrzeżony lub pusty (TC-03)."""
+    """Zwraca True, jeśli numer dzwoniącego jest zastrzeżony lub pusty."""
     if phone_number is None:
         return True
     return phone_number.strip().upper() in _PRIVATE_CALLER_MARKERS
 
 
 def mask_phone_number(phone_number: Optional[str]) -> str:
-    """Maskuje numer telefonu na potrzeby logów zgodnie z RODO (SNP-47, DoD #5).
+    """Maskuje numer telefonu do bezpiecznego zapisu w logach.
 
     Przykład: ``+48600111222`` -> ``+48 *** *** 222``.
     """
@@ -39,10 +39,9 @@ def mask_phone_number(phone_number: Optional[str]) -> str:
 
 
 def normalize_polish_phone(phone_number: str) -> str:
-    """Waliduje i normalizuje polski numer telefonu do formatu +48XXXXXXXXX (SNP-8).
+    """Waliduje i normalizuje polski numer telefonu do formatu +48XXXXXXXXX.
 
-    Akceptuje numery z opcjonalnymi spacjami lub myślnikami oraz 9-cyfrowe
-    numery krajowe (dodając prefiks +48).
+    Akceptuje numery ze spacjami lub myślnikami oraz 9-cyfrowe numery krajowe.
     """
     if not phone_number or not isinstance(phone_number, str):
         raise ValidationError("Numer telefonu firmy jest wymagany.")
@@ -61,7 +60,7 @@ def normalize_polish_phone(phone_number: str) -> str:
 
 
 def validate_ring_timeout(seconds: int) -> int:
-    """Waliduje czas oczekiwania na odebranie w zakresie 10–60 s (SNP-9)."""
+    """Waliduje czas oczekiwania na odebranie w zakresie 10–60 sekund."""
     if not isinstance(seconds, int) or isinstance(seconds, bool):
         raise ValidationError("Czas oczekiwania musi być liczbą całkowitą.")
     if not MIN_RING_TIMEOUT_SECONDS <= seconds <= MAX_RING_TIMEOUT_SECONDS:
@@ -73,7 +72,7 @@ def validate_ring_timeout(seconds: int) -> int:
 
 
 def validate_sms_template(template: str) -> str:
-    """Waliduje treść szablonu SMS konfigurowaną przez właściciela firmy (SNP-14)."""
+    """Waliduje treść szablonu SMS (od 10 do 160 znaków)."""
     if not template or not isinstance(template, str):
         raise ValidationError("Treść szablonu SMS nie może być pusta.")
     normalized = template.strip()

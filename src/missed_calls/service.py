@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
+from missed_calls.config import DEFAULT_SMS_TEMPLATE
 from missed_calls.exceptions import (
     CompanyNotFoundError,
     MissedCallNotFoundError,
@@ -41,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 
 class MissedCallService:
-    """Orkiestruje proces obsługi nieodebranego połączenia (SNP-5..SNP-16)."""
+    """Realizuje logikę wykrywania nieodebranych połączeń, wysyłki SMS i powiadomień."""
 
     def __init__(
         self,
@@ -63,11 +64,9 @@ class MissedCallService:
         name: str,
         phone_number: str,
         ring_timeout_seconds: int = 20,
-        sms_template: str = (
-            "Przepraszamy, nie moglismy odebrac polaczenia. Oddzwonimy w ciagu 5 minut."
-        ),
+        sms_template: str = DEFAULT_SMS_TEMPLATE,
     ) -> CompanyConfig:
-        """Waliduje i zapisuje konfigurację firmy (SNP-8, SNP-9, SNP-14)."""
+        """Waliduje i zapisuje pełną konfigurację firmy."""
         if not company_id or not company_id.strip():
             raise ValidationError("Identyfikator firmy jest wymagany.")
         if not name or not name.strip():
@@ -82,11 +81,28 @@ class MissedCallService:
         )
         return self._company_repo.save(config)
 
-    def handle_call_event(self, event: CallEvent) -> Optional[MissedCallRecord]:
-        """Przetwarza zdarzenie połączenia z webhooka operatora (SNP-5..SNP-16).
+    def update_sms_template(
+        self, company_id: str, sms_template: str
+    ) -> CompanyConfig:
+        """Aktualizuje treść automatycznego SMS-a dla istniejącej firmy."""
+        existing = self._company_repo.get_by_id(company_id)
+        if existing is None:
+            raise CompanyNotFoundError(f"Nie znaleziono firmy o ID '{company_id}'.")
 
-        Zwraca utworzony rekord MissedCallRecord lub None, jeśli połączenie
-        zostało odebrane bądź rozłączone przed progiem czasu oczekiwania.
+        updated = CompanyConfig(
+            company_id=existing.company_id,
+            name=existing.name,
+            phone_number=existing.phone_number,
+            ring_timeout_seconds=existing.ring_timeout_seconds,
+            sms_template=validate_sms_template(sms_template),
+        )
+        return self._company_repo.save(updated)
+
+    def handle_call_event(self, event: CallEvent) -> Optional[MissedCallRecord]:
+        """Przetwarza zdarzenie połączenia z webhooka operatora.
+
+        Zwraca zapisany rekord albo None, jeśli połączenie zostało odebrane
+        bądź rozłączone przed progiem czasu oczekiwania.
         """
         company = self._resolve_company(event.company_phone_number)
         if not self._is_qualifying_missed_call(event, company):
@@ -210,20 +226,20 @@ class MissedCallService:
         )
 
     def list_missed_calls(
-        self, company_id: str, only_pending: bool = False
+        self, company_id: str, include_handled: bool = False
     ) -> list[MissedCallRecord]:
-        """Zwraca listę nieodebranych połączeń dla panelu pracownika (SNP-12, SNP-13)."""
+        """Zwraca listę nieodebranych połączeń (domyślnie tylko nieobsłużone)."""
         if self._company_repo.get_by_id(company_id) is None:
             raise CompanyNotFoundError(f"Nie znaleziono firmy o ID '{company_id}'.")
         records = self._call_repo.list_by_company(company_id)
-        if only_pending:
-            return [r for r in records if r.handling_status == HandlingStatus.PENDING]
-        return records
+        if include_handled:
+            return records
+        return [r for r in records if r.handling_status == HandlingStatus.PENDING]
 
     def mark_call_as_handled(
         self, call_id: str, employee_name: str
     ) -> MissedCallRecord:
-        """Oznacza nieodebrane połączenie jako obsłużone przez pracownika (SNP-13)."""
+        """Oznacza nieodebrane połączenie jako obsłużone przez pracownika."""
         if not employee_name or not employee_name.strip():
             raise ValidationError("Imię pracownika jest wymagane.")
 
@@ -239,7 +255,7 @@ class MissedCallService:
         return self._call_repo.update(record)
 
     def list_notifications(self, company_id: str) -> list[EmployeeNotification]:
-        """Zwraca powiadomienia pracownika dla wybranej firmy (SNP-7)."""
+        """Zwraca powiadomienia pracownika dla wskazanej firmy."""
         if self._company_repo.get_by_id(company_id) is None:
             raise CompanyNotFoundError(f"Nie znaleziono firmy o ID '{company_id}'.")
         return self._notifier.list_notifications(company_id)

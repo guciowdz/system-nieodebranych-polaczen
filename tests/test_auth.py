@@ -1,11 +1,11 @@
-"""Testy Sprintu 2: rejestracja, logowanie, sesje (SNP-10, SNP-11) i panel (SNP-7, SNP-12, SNP-13)."""
+"""Testy rejestracji, logowania, sesji i widoku powiadomień."""
 
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
 from missed_calls.api import create_app
-from missed_calls.config import AppSettings
+from missed_calls.config import AppSettings, DEFAULT_SMS_TEMPLATE
 
 
 def _make_client() -> TestClient:
@@ -17,13 +17,12 @@ def _make_client() -> TestClient:
         webhook_secret="",
         sms_cooldown_minutes=30,
         default_ring_timeout_seconds=20,
-        default_sms_template="Przepraszamy, oddzwonimy w ciagu 5 minut.",
+        default_sms_template=DEFAULT_SMS_TEMPLATE,
     )
     return TestClient(create_app(settings=settings))
 
 
 def test_register_owner_success_redirects_to_settings() -> None:
-    """SNP-10: rejestracja z poprawnym e-mailem, hasłem min. 8 znaków i nazwą firmy."""
     client = _make_client()
     resp = client.post(
         "/api/v1/auth/register",
@@ -42,7 +41,6 @@ def test_register_owner_success_redirects_to_settings() -> None:
 
 
 def test_register_duplicate_email_rejected() -> None:
-    """SNP-10: rejestracja na istniejący e-mail jest odrzucana z komunikatem."""
     client = _make_client()
     payload = {
         "email": "duplikat@smak.pl",
@@ -55,10 +53,17 @@ def test_register_duplicate_email_rejected() -> None:
     assert "już istnieje" in second.json()["detail"]
 
 
-def test_register_short_password_rejected() -> None:
-    """SNP-10: hasło krótsze niż 8 znaków jest odrzucane."""
+def test_register_invalid_email_and_short_password_rejected() -> None:
     client = _make_client()
-    resp = client.post(
+    bad_email = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "niepoprawny-email",
+            "password": "HasloTestowe123",
+            "company_name": "Firma",
+        },
+    )
+    short_pw = client.post(
         "/api/v1/auth/register",
         json={
             "email": "test@smak.pl",
@@ -66,11 +71,11 @@ def test_register_short_password_rejected() -> None:
             "company_name": "Firma",
         },
     )
-    assert resp.status_code == 400
+    assert bad_email.status_code == 400
+    assert short_pw.status_code == 400
 
 
 def test_login_me_and_logout_flow() -> None:
-    """SNP-11: logowanie otwiera sesję, a po wylogowaniu panel nie jest dostępny."""
     client = _make_client()
     client.post(
         "/api/v1/auth/register",
@@ -99,7 +104,6 @@ def test_login_me_and_logout_flow() -> None:
 
 
 def test_login_invalid_credentials_same_error_message() -> None:
-    """SNP-11: błędne dane nie zdradzają, czy konto istnieje w systemie."""
     client = _make_client()
     client.post(
         "/api/v1/auth/register",
@@ -122,8 +126,7 @@ def test_login_invalid_credentials_same_error_message() -> None:
     assert bad_pw.json()["detail"] == no_user.json()["detail"]
 
 
-def test_notification_links_to_missed_calls_and_pending_filter() -> None:
-    """SNP-7 + SNP-12 + SNP-13: powiadomienie wskazuje na listę, a filtr pending ukrywa obsłużone."""
+def test_notification_links_to_missed_calls_and_default_pending_filter() -> None:
     client = _make_client()
     client.put(
         "/api/v1/companies",
@@ -150,18 +153,16 @@ def test_notification_links_to_missed_calls_and_pending_filter() -> None:
     assert len(notifs) == 1
     assert notifs[0]["target_url"] == "/api/v1/companies/smak-1/missed-calls"
 
-    pending_before = client.get(
-        "/api/v1/companies/smak-1/missed-calls?only_pending=true"
-    ).json()
+    pending_before = client.get("/api/v1/companies/smak-1/missed-calls").json()
     assert len(pending_before) == 1
 
     client.post(
         f"/api/v1/missed-calls/{call_id}/handle",
         json={"employee_name": "Anna Nowak"},
     )
-    pending_after = client.get(
-        "/api/v1/companies/smak-1/missed-calls?only_pending=true"
+    pending_after = client.get("/api/v1/companies/smak-1/missed-calls").json()
+    all_calls = client.get(
+        "/api/v1/companies/smak-1/missed-calls?include_handled=true"
     ).json()
-    all_calls = client.get("/api/v1/companies/smak-1/missed-calls").json()
     assert len(pending_after) == 0
     assert len(all_calls) == 1
