@@ -64,7 +64,7 @@ def validate_ring_timeout(seconds: int) -> int:
     """Waliduje czas oczekiwania na odebranie w zakresie 10–60 s (SNP-9)."""
     if not isinstance(seconds, int) or isinstance(seconds, bool):
         raise ValidationError("Czas oczekiwania musi być liczbą całkowitą.")
-    if not (MIN_RING_TIMEOUT_SECONDS <= seconds <= MAX_RING_TIMEOUT_SECONDS):
+    if not MIN_RING_TIMEOUT_SECONDS <= seconds <= MAX_RING_TIMEOUT_SECONDS:
         raise ValidationError(
             f"Czas oczekiwania musi mieścić się w przedziale "
             f"{MIN_RING_TIMEOUT_SECONDS}–{MAX_RING_TIMEOUT_SECONDS} sekund."
