@@ -1,4 +1,4 @@
-"""Moduł rejestracji i logowania użytkowników do panelu firmy (SNP-10, SNP-11)."""
+"""Rejestracja właścicieli firm, logowanie oraz obsługa sesji w panelu."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _INVALID_CREDENTIALS_MSG = "Nieprawidłowy adres e-mail lub hasło."
 
 
 class RegisterPayload(BaseModel):
-    """Dane rejestracji nowego konta właściciela firmy (SNP-10)."""
+    """Dane rejestracji nowego konta właściciela firmy."""
 
     email: str = Field(..., examples=["wlasciciel@restauracja.pl"])
     password: str = Field(..., examples=["BezpieczneHaslo123"])
@@ -31,7 +31,7 @@ class RegisterPayload(BaseModel):
 
 
 class LoginPayload(BaseModel):
-    """Dane logowania do panelu firmy (SNP-11)."""
+    """Dane logowania do panelu firmy."""
 
     email: str = Field(..., examples=["wlasciciel@restauracja.pl"])
     password: str = Field(..., examples=["BezpieczneHaslo123"])
@@ -50,13 +50,13 @@ def _hash_password(password: str, salt: Optional[str] = None) -> tuple[str, str]
 
 
 def _verify_password(password: str, salt: str, expected_digest: str) -> bool:
-    """Porównuje hasło ze skrótem w czasie stałym."""
+    """Porównuje podane hasło ze skrótem w czasie stałym."""
     _, actual = _hash_password(password, salt=salt)
     return hmac.compare_digest(actual, expected_digest)
 
 
 class AuthService:
-    """Obsługa rejestracji właścicieli, logowania i sesji w SQLite (SNP-10, SNP-11)."""
+    """Obsługuje konta właścicieli i sesje logowania w bazie SQLite."""
 
     def __init__(self, database: SqliteDatabase) -> None:
         self._db = database
@@ -90,7 +90,7 @@ class AuthService:
     def register_owner(
         self, email: str, password: str, company_name: str
     ) -> UserAccount:
-        """Zakłada konto właściciela firmy po walidacji e-maila i hasła (SNP-10)."""
+        """Zakłada konto właściciela firmy po walidacji e-maila i hasła."""
         clean_email = (email or "").strip().lower()
         clean_company = (company_name or "").strip()
         if not _EMAIL_PATTERN.match(clean_email):
@@ -109,7 +109,6 @@ class AuthService:
             raise ValidationError("Konto dla podanego adresu e-mail już istnieje.")
 
         salt, digest = _hash_password(password)
-        now = datetime.now(timezone.utc)
         account = UserAccount(
             user_id=f"usr-{uuid.uuid4().hex[:10]}",
             email=clean_email,
@@ -117,7 +116,7 @@ class AuthService:
             company_name=clean_company,
             role="OWNER",
             is_active=True,
-            created_at=now,
+            created_at=datetime.now(timezone.utc),
         )
         with self._db.connection:
             self._db.connection.execute(
@@ -142,7 +141,7 @@ class AuthService:
         return account
 
     def login(self, email: str, password: str) -> tuple[str, UserAccount]:
-        """Weryfikuje dane logowania i tworzy aktywny token sesji (SNP-11)."""
+        """Weryfikuje dane logowania i zwraca nowy token sesji oraz konto."""
         clean_email = (email or "").strip().lower()
         row = self._db.connection.execute(
             "SELECT * FROM users WHERE email = ?", (clean_email,)
@@ -163,7 +162,7 @@ class AuthService:
         return token, self._row_to_account(row)
 
     def get_current_user(self, token: Optional[str]) -> UserAccount:
-        """Zwraca zalogowanego użytkownika dla poprawnego tokenu sesji (SNP-11)."""
+        """Zwraca zalogowanego użytkownika dla aktywnego tokenu sesji."""
         if not token:
             raise AuthError("Wymagane zalogowanie do panelu.")
         row = self._db.connection.execute(
@@ -179,7 +178,7 @@ class AuthService:
         return self._row_to_account(row)
 
     def logout(self, token: Optional[str]) -> None:
-        """Unieważnia bieżącą sesję użytkownika (SNP-11)."""
+        """Usuwa aktywną sesję użytkownika."""
         if not token:
             return
         with self._db.connection:
@@ -201,7 +200,7 @@ class AuthService:
 
 
 def build_auth_router(auth_service: AuthService) -> APIRouter:
-    """Tworzy router FastAPI dla rejestracji, logowania i wylogowania (SNP-10, SNP-11)."""
+    """Tworzy router FastAPI dla rejestracji, logowania i wylogowania."""
     router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
     @router.post("/register")

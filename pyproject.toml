@@ -1,7 +1,7 @@
 [project]
 name = "system-nieodebranych-polaczen"
-version = "0.2.0"
-description = "Moduł obsługi nieodebranych połączeń i automatycznej wysyłki SMS (Projekt SNP)"
+version = "0.3.1"
+description = "System obsługi nieodebranych połączeń i automatycznej wysyłki SMS"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110.0",

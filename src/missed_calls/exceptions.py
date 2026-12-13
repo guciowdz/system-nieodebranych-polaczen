@@ -4,28 +4,28 @@ from __future__ import annotations
 
 
 class MissedCallModuleError(Exception):
-    """Bazowy wyjątek dla wszystkich błędów domenowych modułu."""
+    """Bazowy wyjątek dla błędów domenowych modułu."""
 
 
 class ValidationError(MissedCallModuleError):
-    """Zgłaszany, gdy dane wejściowe nie spełniają reguł walidacji."""
+    """Dane wejściowe nie spełniają reguł walidacji."""
 
 
 class CompanyNotFoundError(MissedCallModuleError):
-    """Zgłaszany, gdy nie znaleziono konfiguracji firmy dla danego numeru lub ID."""
+    """Nie znaleziono konfiguracji firmy dla podanego numeru lub ID."""
 
 
 class MissedCallNotFoundError(MissedCallModuleError):
-    """Zgłaszany, gdy nie znaleziono rekordu nieodebranego połączenia."""
+    """Nie znaleziono rekordu nieodebranego połączenia."""
 
 
 class SmsDeliveryError(MissedCallModuleError):
-    """Zgłaszany, gdy bramka SMS nie zdołała wysłać wiadomości."""
+    """Bramka SMS nie zdołała wysłać wiadomości."""
 
 
 class WebhookAuthError(MissedCallModuleError):
-    """Zgłaszany przy nieautoryzowanym wywołaniu webhooka operatora."""
+    """Nieautoryzowane wywołanie webhooka operatora."""
 
 
 class AuthError(MissedCallModuleError):
-    """Zgłaszany przy błędnych danych logowania lub nieważnej sesji (SNP-11)."""
+    """Błędne dane logowania lub nieważna sesja użytkownika."""

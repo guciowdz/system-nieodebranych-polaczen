@@ -1,4 +1,4 @@
-"""Testy jednostkowe walidatorów danych wejściowych (SNP-8, SNP-9, SNP-14)."""
+"""Testy jednostkowe walidatorów danych wejściowych."""
 
 import pytest
 
@@ -47,11 +47,12 @@ class TestRingTimeoutAndTemplateValidation:
         with pytest.raises(ValidationError):
             validate_ring_timeout(seconds)
 
-    def test_accepts_valid_sms_template(self) -> None:
+    def test_accepts_valid_sms_template_up_to_160_chars(self) -> None:
         text = "  Przepraszamy, oddzwonimy w 5 minut!  "
         assert validate_sms_template(text) == "Przepraszamy, oddzwonimy w 5 minut!"
+        assert len(validate_sms_template("a" * 160)) == 160
 
-    @pytest.mark.parametrize("template", ["", "Za krótki", "x" * 321])
+    @pytest.mark.parametrize("template", ["", "   ", "Za krótki", "x" * 161])
     def test_rejects_invalid_sms_template(self, template: str) -> None:
         with pytest.raises(ValidationError):
             validate_sms_template(template)

@@ -1,8 +1,4 @@
-"""Konfiguracja modułu ładowana wyłącznie ze zmiennych środowiskowych.
-
-Brak haseł i kluczy API w kodzie źródłowym — wartości wrażliwe pobierane są z
-środowiska uruchomieniowego (np. pliku `.env` nieobjętego kontrolą wersji).
-"""
+"""Konfiguracja aplikacji ładowana ze zmiennych środowiskowych."""
 
 from __future__ import annotations
 
@@ -10,13 +6,14 @@ import os
 from dataclasses import dataclass
 
 DEFAULT_SMS_TEMPLATE = (
-    "Przepraszamy, nie moglismy odebrac polaczenia. Oddzwonimy w ciagu 5 minut."
+    "Przepraszamy, w tej chwili nie możemy odebrać. "
+    "Postaramy się oddzwonić w ciągu 5 minut."
 )
 
 
 @dataclass(frozen=True)
 class AppSettings:
-    """Niemutowalna konfiguracja uruchomieniowa aplikacji."""
+    """Niemutowalne ustawienia uruchomieniowe aplikacji."""
 
     environment: str
     db_path: str
@@ -29,7 +26,7 @@ class AppSettings:
 
     @classmethod
     def from_env(cls) -> "AppSettings":
-        """Tworzy obiekt konfiguracji na podstawie zmiennych środowiskowych."""
+        """Tworzy konfigurację na podstawie zmiennych środowiskowych."""
         return cls(
             environment=os.getenv("SNP_ENV", "dev"),
             db_path=os.getenv("SNP_DB_PATH", "snp_local.db"),
