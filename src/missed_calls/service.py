@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
 from missed_calls.exceptions import (
     CompanyNotFoundError,
     MissedCallNotFoundError,
+    SmsDeliveryError,
     ValidationError,
 )
 from missed_calls.interfaces import (
@@ -27,6 +28,7 @@ from missed_calls.models import (
     MissedCallRecord,
     SmsDeliveryStatus,
 )
+from missed_calls.rate_limiter import SmsRateLimiter
 from missed_calls.validators import (
     is_private_number,
     mask_phone_number,
@@ -39,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 
 class MissedCallService:
-    """Orkiestruje proces obsługi nieodebranego połączenia (SNP-5..SNP-15)."""
+    """Orkiestruje proces obsługi nieodebranego połączenia (SNP-5..SNP-16)."""
 
     def __init__(
         self,
@@ -47,11 +49,13 @@ class MissedCallService:
         call_repo: MissedCallRepository,
         sms_gateway: SmsGateway,
         notifier: EmployeeNotifier,
+        rate_limiter: Optional[SmsRateLimiter] = None,
     ) -> None:
         self._company_repo = company_repo
         self._call_repo = call_repo
         self._sms_gateway = sms_gateway
         self._notifier = notifier
+        self._rate_limiter = rate_limiter or SmsRateLimiter(call_repo)
 
     def configure_company(
         self,
@@ -79,56 +83,21 @@ class MissedCallService:
         return self._company_repo.save(config)
 
     def handle_call_event(self, event: CallEvent) -> Optional[MissedCallRecord]:
-        """Przetwarza zdarzenie połączenia z webhooka operatora (SNP-5, SNP-6, SNP-7, SNP-15).
+        """Przetwarza zdarzenie połączenia z webhooka operatora (SNP-5..SNP-16).
 
         Zwraca utworzony rekord MissedCallRecord lub None, jeśli połączenie
         zostało odebrane bądź rozłączone przed progiem czasu oczekiwania.
         """
-        company_phone = normalize_polish_phone(event.company_phone_number)
-        company = self._company_repo.get_by_phone(company_phone)
-        if company is None:
-            raise CompanyNotFoundError(
-                f"Nie znaleziono firmy dla numeru {company_phone}."
-            )
-
-        if event.ring_duration_seconds < 0:
-            raise ValidationError("Czas dzwonienia nie może być ujemny.")
-
-        if event.status != CallStatus.MISSED:
+        company = self._resolve_company(event.company_phone_number)
+        if not self._is_qualifying_missed_call(event, company):
             return None
 
-        if event.ring_duration_seconds < company.ring_timeout_seconds:
-            return None
-
-        normalized_caller: Optional[str] = None
-        if is_private_number(event.caller_number):
-            sms_status = SmsDeliveryStatus.SKIPPED_PRIVATE_NUMBER
-            logger.info(
-                "Nieodebrane połączenie z numeru zastrzeżonego dla firmy %s",
-                company.company_id,
-            )
-        else:
-            normalized_caller = normalize_polish_phone(event.caller_number or "")
-            last_sent = self._call_repo.find_last_sent_sms_time(
-                company.company_id, normalized_caller
-            )
-            if last_sent is not None and (
-                event.occurred_at - last_sent < timedelta(minutes=30)
-            ):
-                sms_status = SmsDeliveryStatus.SKIPPED_RATE_LIMIT
-                logger.info(
-                    "Pominięto SMS (limit 30 min) dla numeru %s w firmie %s",
-                    mask_phone_number(normalized_caller),
-                    company.company_id,
-                )
-            else:
-                self._sms_gateway.send_sms(normalized_caller, company.sms_template)
-                sms_status = SmsDeliveryStatus.SENT
-                logger.info(
-                    "Wysłano automatyczny SMS do %s dla firmy %s",
-                    mask_phone_number(normalized_caller),
-                    company.company_id,
-                )
+        normalized_caller = self._normalize_caller(event.caller_number)
+        sms_status = self._dispatch_sms(
+            company=company,
+            caller_number=normalized_caller,
+            occurred_at=event.occurred_at,
+        )
 
         record = MissedCallRecord(
             call_id=f"call-{uuid.uuid4().hex[:10]}",
@@ -139,19 +108,105 @@ class MissedCallService:
             sms_status=sms_status,
         )
         self._call_repo.save(record)
+        self._notifier.notify(self._build_employee_notification(record))
+        return record
 
-        caller_label = normalized_caller or "Numer zastrzeżony"
-        notification = EmployeeNotification(
+    def _resolve_company(self, company_phone_number: str) -> CompanyConfig:
+        company_phone = normalize_polish_phone(company_phone_number)
+        company = self._company_repo.get_by_phone(company_phone)
+        if company is None:
+            raise CompanyNotFoundError(
+                f"Nie znaleziono firmy dla numeru {mask_phone_number(company_phone)}."
+            )
+        return company
+
+    @staticmethod
+    def _is_qualifying_missed_call(
+        event: CallEvent, company: CompanyConfig
+    ) -> bool:
+        if event.ring_duration_seconds < 0:
+            raise ValidationError("Czas dzwonienia nie może być ujemny.")
+        return (
+            event.status == CallStatus.MISSED
+            and event.ring_duration_seconds >= company.ring_timeout_seconds
+        )
+
+    @staticmethod
+    def _normalize_caller(caller_number: Optional[str]) -> Optional[str]:
+        if is_private_number(caller_number):
+            return None
+        return normalize_polish_phone(caller_number or "")
+
+    def _dispatch_sms(
+        self,
+        company: CompanyConfig,
+        caller_number: Optional[str],
+        occurred_at: datetime,
+    ) -> SmsDeliveryStatus:
+        if caller_number is None:
+            logger.info(
+                "Nieodebrane połączenie z numeru zastrzeżonego dla firmy %s",
+                company.company_id,
+            )
+            return SmsDeliveryStatus.SKIPPED_PRIVATE_NUMBER
+
+        masked = mask_phone_number(caller_number)
+        if not self._rate_limiter.can_send_sms(
+            company.company_id, caller_number, occurred_at
+        ):
+            logger.info(
+                "Pominięto SMS (limit %d min) dla numeru %s w firmie %s",
+                self._rate_limiter.cooldown_minutes,
+                masked,
+                company.company_id,
+            )
+            return SmsDeliveryStatus.SKIPPED_RATE_LIMIT
+
+        try:
+            self._sms_gateway.send_sms(caller_number, company.sms_template)
+        except SmsDeliveryError as exc:
+            logger.warning(
+                "Błąd wysyłki SMS do %s w firmie %s: %s",
+                masked,
+                company.company_id,
+                exc,
+            )
+            return SmsDeliveryStatus.FAILED
+
+        logger.info(
+            "Wysłano automatyczny SMS do %s dla firmy %s",
+            masked,
+            company.company_id,
+        )
+        return SmsDeliveryStatus.SENT
+
+    @staticmethod
+    def _build_employee_notification(
+        record: MissedCallRecord,
+    ) -> EmployeeNotification:
+        caller_label = record.caller_number or "Numer zastrzeżony"
+        if record.sms_status == SmsDeliveryStatus.FAILED:
+            priority = "HIGH"
+            message = (
+                f"PILNE: Nie udało się wysłać SMS do {caller_label}. "
+                "Oddzwoń w pierwszej kolejności."
+            )
+        else:
+            priority = "NORMAL"
+            message = (
+                f"Nieodebrane połączenie od {caller_label}. "
+                "Oddzwoń w ciągu 5 minut."
+            )
+
+        return EmployeeNotification(
             notification_id=f"notif-{uuid.uuid4().hex[:10]}",
-            company_id=company.company_id,
+            company_id=record.company_id,
             call_id=record.call_id,
             caller_display=caller_label,
-            message=f"Nieodebrane połączenie od {caller_label}. Oddzwoń w ciągu 5 minut.",
-            created_at=event.occurred_at,
-            priority="NORMAL",
+            message=message,
+            created_at=record.occurred_at,
+            priority=priority,
         )
-        self._notifier.notify(notification)
-        return record
 
     def list_missed_calls(self, company_id: str) -> list[MissedCallRecord]:
         """Zwraca listę nieodebranych połączeń dla panelu pracownika (SNP-12)."""
