@@ -1,23 +1,28 @@
 """Testy integracyjne warstwy REST API (FastAPI + SQLite in-memory)."""
 
+from typing import Optional
+
 from fastapi.testclient import TestClient
 
 from missed_calls.api import create_app
 from missed_calls.config import AppSettings
+from missed_calls.gateways import MockSmsGateway
+
+TEST_WEBHOOK_SECRET = "test-secret-123"
 
 
-def _build_test_client() -> TestClient:
+def _build_test_client(sms_gateway: Optional[MockSmsGateway] = None) -> TestClient:
     settings = AppSettings(
         environment="test",
         db_path=":memory:",
         sms_gateway_url="https://mock.local/sms",
         sms_api_key="test-key",
-        webhook_secret="test-secret-123",
+        webhook_secret=TEST_WEBHOOK_SECRET,
         sms_cooldown_minutes=30,
         default_ring_timeout_seconds=20,
         default_sms_template="Przepraszamy, oddzwonimy w ciagu 5 minut.",
     )
-    return TestClient(create_app(settings=settings))
+    return TestClient(create_app(settings=settings, sms_gateway=sms_gateway))
 
 
 def test_full_api_flow_configure_webhook_list_and_handle() -> None:
@@ -38,6 +43,7 @@ def test_full_api_flow_configure_webhook_list_and_handle() -> None:
 
     hook_res = client.post(
         "/api/v1/webhooks/call-event",
+        headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET},
         json={
             "company_phone_number": "+48501234567",
             "caller_number": "+48601222333",
@@ -75,3 +81,54 @@ def test_api_rejects_invalid_company_config() -> None:
         },
     )
     assert res.status_code == 400
+
+
+def test_webhook_rejects_missing_or_invalid_secret() -> None:
+    client = _build_test_client()
+    payload = {
+        "company_phone_number": "+48501234567",
+        "caller_number": "+48601222333",
+        "status": "MISSED",
+        "ring_duration_seconds": 25,
+    }
+
+    missing_res = client.post("/api/v1/webhooks/call-event", json=payload)
+    wrong_res = client.post(
+        "/api/v1/webhooks/call-event",
+        headers={"X-Webhook-Secret": "wrong-secret"},
+        json=payload,
+    )
+
+    assert missing_res.status_code == 401
+    assert wrong_res.status_code == 401
+
+
+def test_webhook_handles_sms_gateway_failure_with_high_priority_alert() -> None:
+    client = _build_test_client(sms_gateway=MockSmsGateway(should_fail=True))
+    client.put(
+        "/api/v1/companies",
+        json={
+            "company_id": "warsztat-1",
+            "name": "Warsztat Auto",
+            "phone_number": "+48502333444",
+            "ring_timeout_seconds": 20,
+        },
+    )
+
+    hook_res = client.post(
+        "/api/v1/webhooks/call-event",
+        headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET},
+        json={
+            "company_phone_number": "+48502333444",
+            "caller_number": "+48601555666",
+            "status": "MISSED",
+            "ring_duration_seconds": 25,
+        },
+    )
+    assert hook_res.status_code == 200
+    assert hook_res.json()["recorded"] is True
+    assert hook_res.json()["sms_status"] == "FAILED"
+
+    notif_res = client.get("/api/v1/companies/warsztat-1/notifications")
+    assert notif_res.status_code == 200
+    assert notif_res.json()[0]["priority"] == "HIGH"
