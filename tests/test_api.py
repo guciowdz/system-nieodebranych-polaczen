@@ -1,0 +1,77 @@
+"""Testy integracyjne warstwy REST API (FastAPI + SQLite in-memory)."""
+
+from fastapi.testclient import TestClient
+
+from missed_calls.api import create_app
+from missed_calls.config import AppSettings
+
+
+def _build_test_client() -> TestClient:
+    settings = AppSettings(
+        environment="test",
+        db_path=":memory:",
+        sms_gateway_url="https://mock.local/sms",
+        sms_api_key="test-key",
+        webhook_secret="test-secret-123",
+        sms_cooldown_minutes=30,
+        default_ring_timeout_seconds=20,
+        default_sms_template="Przepraszamy, oddzwonimy w ciagu 5 minut.",
+    )
+    return TestClient(create_app(settings=settings))
+
+
+def test_full_api_flow_configure_webhook_list_and_handle() -> None:
+    client = _build_test_client()
+
+    cfg_res = client.put(
+        "/api/v1/companies",
+        json={
+            "company_id": "salon-1",
+            "name": "Salon Fryzjerski",
+            "phone_number": "501 234 567",
+            "ring_timeout_seconds": 15,
+            "sms_template": "Dziekujemy za telefon, oddzwonimy za chwile.",
+        },
+    )
+    assert cfg_res.status_code == 200
+    assert cfg_res.json()["phone_number"] == "+48501234567"
+
+    hook_res = client.post(
+        "/api/v1/webhooks/call-event",
+        json={
+            "company_phone_number": "+48501234567",
+            "caller_number": "+48601222333",
+            "status": "MISSED",
+            "ring_duration_seconds": 20,
+        },
+    )
+    assert hook_res.status_code == 200
+    body = hook_res.json()
+    assert body["recorded"] is True
+    assert body["sms_status"] == "SENT"
+    call_id = body["call_id"]
+
+    list_res = client.get("/api/v1/companies/salon-1/missed-calls")
+    assert list_res.status_code == 200
+    assert len(list_res.json()) == 1
+
+    handle_res = client.post(
+        f"/api/v1/missed-calls/{call_id}/handle",
+        json={"employee_name": "Katarzyna Zielińska"},
+    )
+    assert handle_res.status_code == 200
+    assert handle_res.json()["handling_status"] == "HANDLED"
+
+
+def test_api_rejects_invalid_company_config() -> None:
+    client = _build_test_client()
+    res = client.put(
+        "/api/v1/companies",
+        json={
+            "company_id": "salon-bad",
+            "name": "Salon",
+            "phone_number": "123",
+            "ring_timeout_seconds": 5,
+        },
+    )
+    assert res.status_code == 400
