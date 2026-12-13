@@ -1,4 +1,4 @@
-"""Interfejsy (Protokoły) zapewniające odwrócenie zależności i segregację interfejsów (SOLID)."""
+"""Protokoły warstwy danych, bramki SMS i powiadomień pracowników."""
 
 from __future__ import annotations
 
@@ -9,13 +9,12 @@ from missed_calls.models import (
     CompanyConfig,
     EmployeeNotification,
     MissedCallRecord,
-    SmsDeliveryStatus,
     SmsResult,
 )
 
 
 class CompanyRepository(Protocol):
-    """Kontrakt dostępu do konfiguracji firm (SNP-8, SNP-9, SNP-14)."""
+    """Dostęp do konfiguracji firm."""
 
     def save(self, company: CompanyConfig) -> CompanyConfig:
         """Zapisuje lub aktualizuje konfigurację firmy."""
@@ -28,7 +27,7 @@ class CompanyRepository(Protocol):
 
 
 class MissedCallRepository(Protocol):
-    """Kontrakt dostępu do rejestru nieodebranych połączeń (SNP-5, SNP-12, SNP-13)."""
+    """Dostęp do rejestru nieodebranych połączeń."""
 
     def save(self, record: MissedCallRecord) -> MissedCallRecord:
         """Zapisuje nowe nieodebrane połączenie."""
@@ -45,30 +44,29 @@ class MissedCallRepository(Protocol):
     def find_last_sent_sms_time(
         self, company_id: str, caller_number: str
     ) -> Optional[datetime]:
-        """Zwraca czas ostatniej udanej wysyłki SMS do numeru w ramach danej firmy."""
+        """Zwraca czas ostatniej udanej wysyłki SMS do numeru w ramach firmy."""
 
 
 class SmsGateway(Protocol):
-    """Kontrakt bramki SMS (zasada Open/Closed i Dependency Inversion)."""
+    """Interfejs bramki SMS."""
 
     def send_sms(self, recipient: str, message: str) -> SmsResult:
         """Wysyła wiadomość SMS pod wskazany numer telefonu."""
 
 
 class EmployeeNotifier(Protocol):
-    """Kontrakt kanału powiadamiania pracowników (SNP-7)."""
+    """Interfejs kanału powiadamiania pracowników."""
 
     def notify(self, notification: EmployeeNotification) -> None:
-        """Dostarcza powiadomienie o nieodebranym połączeniu do pracownika."""
+        """Dostarcza powiadomienie o nieodebranym połączeniu."""
 
     def list_notifications(self, company_id: str) -> list[EmployeeNotification]:
-        """Zwraca listę powiadomień wygenerowanych dla danej firmy."""
+        """Zwraca listę powiadomień dla wskazanej firmy."""
 
 
 __all__ = [
     "CompanyRepository",
     "EmployeeNotifier",
     "MissedCallRepository",
-    "SmsDeliveryStatus",
     "SmsGateway",
 ]

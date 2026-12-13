@@ -1,4 +1,4 @@
-"""Implementacje repozytoriów oparte o bazę SQLite z zapytaniami parametryzowanymi."""
+"""Repozytoria SQLite z parametryzowanymi zapytaniami SQL."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from missed_calls.models import (
 
 
 class SqliteDatabase:
-    """Zarządza połączeniem i schematem bazy SQLite dla modułu."""
+    """Zarządza połączeniem i schematem bazy SQLite."""
 
     def __init__(self, db_path: str = ":memory:") -> None:
         self._db_path = db_path
@@ -64,12 +64,13 @@ class SqliteDatabase:
 
 
 class SqliteCompanyRepository:
-    """Repozytorium konfiguracji firm w SQLite."""
+    """Repozytorium konfiguracji firm oparte na SQLite."""
 
     def __init__(self, database: SqliteDatabase) -> None:
         self._db = database
 
     def save(self, company: CompanyConfig) -> CompanyConfig:
+        """Zapisuje lub aktualizuje konfigurację firmy."""
         with self._db.connection:
             self._db.connection.execute(
                 """
@@ -93,6 +94,7 @@ class SqliteCompanyRepository:
         return company
 
     def get_by_id(self, company_id: str) -> Optional[CompanyConfig]:
+        """Zwraca konfigurację firmy na podstawie jej identyfikatora."""
         row = self._db.connection.execute(
             "SELECT * FROM companies WHERE company_id = ?",
             (company_id,),
@@ -100,6 +102,7 @@ class SqliteCompanyRepository:
         return self._row_to_company(row) if row else None
 
     def get_by_phone(self, phone_number: str) -> Optional[CompanyConfig]:
+        """Zwraca konfigurację firmy na podstawie znormalizowanego numeru telefonu."""
         row = self._db.connection.execute(
             "SELECT * FROM companies WHERE phone_number = ?",
             (phone_number,),
@@ -118,12 +121,13 @@ class SqliteCompanyRepository:
 
 
 class SqliteMissedCallRepository:
-    """Repozytorium rejestru nieodebranych połączeń w SQLite."""
+    """Repozytorium rejestru nieodebranych połączeń oparte na SQLite."""
 
     def __init__(self, database: SqliteDatabase) -> None:
         self._db = database
 
     def save(self, record: MissedCallRecord) -> MissedCallRecord:
+        """Zapisuje nowy rekord nieodebranego połączenia."""
         with self._db.connection:
             self._db.connection.execute(
                 """
@@ -148,6 +152,7 @@ class SqliteMissedCallRepository:
         return record
 
     def update(self, record: MissedCallRecord) -> MissedCallRecord:
+        """Aktualizuje statusy istniejącego rekordu połączenia."""
         with self._db.connection:
             self._db.connection.execute(
                 """
@@ -169,6 +174,7 @@ class SqliteMissedCallRepository:
         return record
 
     def get_by_id(self, call_id: str) -> Optional[MissedCallRecord]:
+        """Pobiera rekord połączenia po identyfikatorze."""
         row = self._db.connection.execute(
             "SELECT * FROM missed_calls WHERE call_id = ?",
             (call_id,),
@@ -176,6 +182,7 @@ class SqliteMissedCallRepository:
         return self._row_to_record(row) if row else None
 
     def list_by_company(self, company_id: str) -> list[MissedCallRecord]:
+        """Zwraca nieodebrane połączenia firmy posortowane od najnowszych."""
         rows = self._db.connection.execute(
             """
             SELECT * FROM missed_calls
@@ -189,6 +196,7 @@ class SqliteMissedCallRepository:
     def find_last_sent_sms_time(
         self, company_id: str, caller_number: str
     ) -> Optional[datetime]:
+        """Zwraca datę ostatniego wysłanego SMS-a do numeru w ramach firmy."""
         row = self._db.connection.execute(
             """
             SELECT occurred_at FROM missed_calls

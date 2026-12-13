@@ -1,4 +1,4 @@
-"""Modele domenowe dla modułu obsługi nieodebranych połączeń (SNP-5..SNP-16)."""
+"""Modele domenowe systemu obsługi nieodebranych połączeń."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
+
+from missed_calls.config import DEFAULT_SMS_TEMPLATE
 
 
 class CallStatus(str, Enum):
@@ -26,7 +28,7 @@ class SmsDeliveryStatus(str, Enum):
 
 
 class HandlingStatus(str, Enum):
-    """Status obsługi nieodebranego połączenia w panelu pracownika (SNP-12, SNP-13)."""
+    """Status obsługi nieodebranego połączenia w panelu pracownika."""
 
     PENDING = "PENDING"
     HANDLED = "HANDLED"
@@ -34,20 +36,18 @@ class HandlingStatus(str, Enum):
 
 @dataclass(frozen=True)
 class CompanyConfig:
-    """Konfiguracja firmy monitorującej połączenia (SNP-8, SNP-9, SNP-14)."""
+    """Konfiguracja firmy monitorującej połączenia."""
 
     company_id: str
     name: str
     phone_number: str
     ring_timeout_seconds: int = 20
-    sms_template: str = (
-        "Przepraszamy, nie moglismy odebrac polaczenia. Oddzwonimy w ciagu 5 minut."
-    )
+    sms_template: str = DEFAULT_SMS_TEMPLATE
 
 
 @dataclass(frozen=True)
 class CallEvent:
-    """Zdarzenie telefoniczne odebrane z webhooka operatora (SNP-5)."""
+    """Zdarzenie telefoniczne odebrane z webhooka operatora."""
 
     company_phone_number: str
     caller_number: Optional[str]
@@ -75,7 +75,7 @@ class MissedCallRecord:
 
 @dataclass(frozen=True)
 class SmsResult:
-    """Wynik wywołania bramki SMS (SNP-6)."""
+    """Wynik wywołania bramki SMS."""
 
     recipient: str
     message: str
@@ -85,7 +85,7 @@ class SmsResult:
 
 @dataclass(frozen=True)
 class EmployeeNotification:
-    """Powiadomienie o nieodebranym połączeniu kierowane do pracownika (SNP-7)."""
+    """Powiadomienie o nieodebranym połączeniu kierowane do pracownika."""
 
     notification_id: str
     company_id: str
@@ -99,7 +99,7 @@ class EmployeeNotification:
 
 @dataclass(frozen=True)
 class UserAccount:
-    """Konto użytkownika (właściciela, pracownika lub administratora — SNP-10, SNP-11)."""
+    """Konto użytkownika panelu firmy."""
 
     user_id: str
     email: str

@@ -1,4 +1,4 @@
-"""Moduł ograniczania częstotliwości wysyłki SMS (SNP-15, SNP-53, zasada SRP)."""
+"""Ograniczanie częstotliwości wysyłki SMS do tego samego numeru."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from missed_calls.interfaces import MissedCallRepository
 
 
 class SmsRateLimiter:
-    """Egzekwuje limit jednego SMS-a do tego samego numeru w zadanym oknie czasu."""
+    """Blokuje ponowną wysyłkę SMS na ten sam numer w zadanym oknie czasu."""
 
     def __init__(
         self,
@@ -25,7 +25,7 @@ class SmsRateLimiter:
 
     @property
     def cooldown_minutes(self) -> int:
-        """Zwraca skonfigurowany czas blokady w minutach."""
+        """Zwraca czas blokady w minutach."""
         return int(self._cooldown.total_seconds() // 60)
 
     def can_send_sms(
@@ -34,7 +34,7 @@ class SmsRateLimiter:
         caller_number: str,
         now: datetime,
     ) -> bool:
-        """Zwraca True, jeśli numer nie otrzymał SMS-a w bieżącym oknie blokady."""
+        """Zwraca True, jeśli numer nie otrzymał SMS-a w bieżącym oknie czasu."""
         last_sent = self._call_repo.find_last_sent_sms_time(
             company_id, caller_number
         )
