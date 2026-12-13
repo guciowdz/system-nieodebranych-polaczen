@@ -1,10 +1,11 @@
-"""Testy jednostkowe serwisu MissedCallService (scenariusze TC-01..TC-05)."""
+"""Testy jednostkowe serwisu MissedCallService."""
 
 from datetime import datetime, timedelta, timezone
 import logging
 
 import pytest
 
+from missed_calls.config import DEFAULT_SMS_TEMPLATE
 from missed_calls.exceptions import CompanyNotFoundError, ValidationError
 from missed_calls.gateways import MockSmsGateway, PanelEmployeeNotifier
 from missed_calls.models import (
@@ -40,7 +41,7 @@ def service_bundle():
     db.close()
 
 
-def test_tc01_missed_call_sends_sms_and_notifies_employee(service_bundle) -> None:
+def test_missed_call_sends_default_sms_and_notifies_employee(service_bundle) -> None:
     service, gateway, notifier = service_bundle
     event = CallEvent(
         company_phone_number="+48501000111",
@@ -56,10 +57,11 @@ def test_tc01_missed_call_sends_sms_and_notifies_employee(service_bundle) -> Non
     assert record.handling_status == HandlingStatus.PENDING
     assert len(gateway.sent_messages) == 1
     assert gateway.sent_messages[0].recipient == "+48600111222"
+    assert gateway.sent_messages[0].message == DEFAULT_SMS_TEMPLATE
     assert len(notifier.list_notifications("restauracja-1")) == 1
 
 
-def test_tc02_answered_call_or_short_ring_is_ignored(service_bundle) -> None:
+def test_answered_call_or_short_ring_is_ignored(service_bundle) -> None:
     service, gateway, notifier = service_bundle
 
     answered = service.handle_call_event(
@@ -85,7 +87,7 @@ def test_tc02_answered_call_or_short_ring_is_ignored(service_bundle) -> None:
     assert len(notifier.list_notifications("restauracja-1")) == 0
 
 
-def test_tc03_private_number_saved_without_sms(service_bundle) -> None:
+def test_private_number_saved_without_sms(service_bundle) -> None:
     service, gateway, notifier = service_bundle
     event = CallEvent(
         company_phone_number="+48501000111",
@@ -103,7 +105,7 @@ def test_tc03_private_number_saved_without_sms(service_bundle) -> None:
     assert len(notifier.list_notifications("restauracja-1")) == 1
 
 
-def test_tc04_rate_limit_blocks_duplicate_sms_within_30_minutes(service_bundle) -> None:
+def test_rate_limit_blocks_duplicate_sms_within_30_minutes(service_bundle) -> None:
     service, gateway, _ = service_bundle
     base_time = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
 
@@ -141,7 +143,7 @@ def test_tc04_rate_limit_blocks_duplicate_sms_within_30_minutes(service_bundle) 
     assert len(gateway.sent_messages) == 2
 
 
-def test_mark_call_as_handled_updates_status(service_bundle) -> None:
+def test_mark_call_as_handled_updates_status_and_default_list(service_bundle) -> None:
     service, _, _ = service_bundle
     record = service.handle_call_event(
         CallEvent(
@@ -152,12 +154,36 @@ def test_mark_call_as_handled_updates_status(service_bundle) -> None:
         )
     )
     assert record is not None
+    assert len(service.list_missed_calls("restauracja-1")) == 1
 
     updated = service.mark_call_as_handled(record.call_id, "Anna Nowak")
 
     assert updated.handling_status == HandlingStatus.HANDLED
     assert updated.handled_by == "Anna Nowak"
     assert updated.handled_at is not None
+    assert service.list_missed_calls("restauracja-1") == []
+    assert len(service.list_missed_calls("restauracja-1", include_handled=True)) == 1
+
+
+def test_update_sms_template_applies_immediately_and_rejects_empty(service_bundle) -> None:
+    service, gateway, _ = service_bundle
+    custom_text = "Restauracja Smak: oddzwonimy do Ciebie za chwilę."
+
+    updated = service.update_sms_template("restauracja-1", custom_text)
+    assert updated.sms_template == custom_text
+
+    with pytest.raises(ValidationError):
+        service.update_sms_template("restauracja-1", "   ")
+
+    service.handle_call_event(
+        CallEvent(
+            company_phone_number="+48501000111",
+            caller_number="+48600444333",
+            status=CallStatus.MISSED,
+            ring_duration_seconds=25,
+        )
+    )
+    assert gateway.sent_messages[-1].message == custom_text
 
 
 def test_unknown_company_raises_error(service_bundle) -> None:
