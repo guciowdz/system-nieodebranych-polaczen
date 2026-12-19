@@ -13,12 +13,18 @@ import uuid
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from missed_calls.exceptions import AuthError, ValidationError
+from missed_calls.exceptions import (
+    AuthError,
+    ForbiddenError,
+    UserNotFoundError,
+    ValidationError,
+)
 from missed_calls.models import UserAccount
 from missed_calls.repositories import SqliteDatabase
 
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _MIN_PASSWORD_LEN = 8
+_ALLOWED_ROLES = {"OWNER", "EMPLOYEE", "ADMIN"}
 _INVALID_CREDENTIALS_MSG = "Nieprawidłowy adres e-mail lub hasło."
 
 
@@ -91,8 +97,25 @@ class AuthService:
         self, email: str, password: str, company_name: str
     ) -> UserAccount:
         """Zakłada konto właściciela firmy po walidacji e-maila i hasła."""
+        return self.create_user(
+            email=email,
+            password=password,
+            company_name=company_name,
+            role="OWNER",
+        )
+
+    def create_user(
+        self,
+        email: str,
+        password: str,
+        company_name: str,
+        role: str = "OWNER",
+        company_id: Optional[str] = None,
+    ) -> UserAccount:
+        """Tworzy nowe konto użytkownika o wskazanej roli (OWNER/EMPLOYEE/ADMIN)."""
         clean_email = (email or "").strip().lower()
         clean_company = (company_name or "").strip()
+        clean_role = (role or "").strip().upper()
         if not _EMAIL_PATTERN.match(clean_email):
             raise ValidationError("Podaj poprawny adres e-mail.")
         if not password or len(password) < _MIN_PASSWORD_LEN:
@@ -101,6 +124,10 @@ class AuthService:
             )
         if not clean_company:
             raise ValidationError("Nazwa firmy jest wymagana.")
+        if clean_role not in _ALLOWED_ROLES:
+            raise ValidationError(
+                "Nieprawidłowa rola użytkownika. Dozwolone: OWNER, EMPLOYEE, ADMIN."
+            )
 
         existing = self._db.connection.execute(
             "SELECT user_id FROM users WHERE email = ?", (clean_email,)
@@ -112,9 +139,9 @@ class AuthService:
         account = UserAccount(
             user_id=f"usr-{uuid.uuid4().hex[:10]}",
             email=clean_email,
-            company_id=f"comp-{uuid.uuid4().hex[:8]}",
+            company_id=(company_id or "").strip() or f"comp-{uuid.uuid4().hex[:8]}",
             company_name=clean_company,
-            role="OWNER",
+            role=clean_role,
             is_active=True,
             created_at=datetime.now(timezone.utc),
         )
@@ -139,6 +166,61 @@ class AuthService:
                 ),
             )
         return account
+
+    def require_admin(self, token: Optional[str]) -> UserAccount:
+        """Sprawdza, czy token należy do aktywnego konta administratora."""
+        account = self.get_current_user(token)
+        if account.role != "ADMIN":
+            raise ForbiddenError("Wymagane uprawnienia administratora.")
+        return account
+
+    def list_users(self) -> list[UserAccount]:
+        """Zwraca listę wszystkich kont użytkowników (bez danych haseł)."""
+        rows = self._db.connection.execute(
+            "SELECT * FROM users ORDER BY created_at ASC"
+        ).fetchall()
+        return [self._row_to_account(row) for row in rows]
+
+    def set_user_active(self, user_id: str, is_active: bool) -> UserAccount:
+        """Blokuje lub odblokowuje konto; blokada unieważnia aktywne sesje."""
+        row = self._db.connection.execute(
+            "SELECT * FROM users WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if row is None:
+            raise UserNotFoundError(f"Nie znaleziono użytkownika o ID '{user_id}'.")
+
+        with self._db.connection:
+            self._db.connection.execute(
+                "UPDATE users SET is_active = ? WHERE user_id = ?",
+                (1 if is_active else 0, user_id),
+            )
+            if not is_active:
+                self._db.connection.execute(
+                    "DELETE FROM sessions WHERE user_id = ?", (user_id,)
+                )
+        updated = self._db.connection.execute(
+            "SELECT * FROM users WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return self._row_to_account(updated)
+
+    def delete_user(self, user_id: str, confirm: bool = False) -> None:
+        """Usuwa konto po potwierdzeniu, zachowując historię połączeń firmy."""
+        if not confirm:
+            raise ValidationError(
+                "Usunięcie konta wymaga potwierdzenia (confirm=true)."
+            )
+        row = self._db.connection.execute(
+            "SELECT user_id FROM users WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if row is None:
+            raise UserNotFoundError(f"Nie znaleziono użytkownika o ID '{user_id}'.")
+        with self._db.connection:
+            self._db.connection.execute(
+                "DELETE FROM sessions WHERE user_id = ?", (user_id,)
+            )
+            self._db.connection.execute(
+                "DELETE FROM users WHERE user_id = ?", (user_id,)
+            )
 
     def login(self, email: str, password: str) -> tuple[str, UserAccount]:
         """Weryfikuje dane logowania i zwraca nowy token sesji oraz konto."""
@@ -199,6 +281,23 @@ class AuthService:
         )
 
 
+def serialize_user_account(
+    account: UserAccount, include_admin_fields: bool = False
+) -> dict[str, object]:
+    """Serializuje bezpieczne pola konta użytkownika (bez danych haseł)."""
+    data: dict[str, object] = {
+        "user_id": account.user_id,
+        "email": account.email,
+        "company_id": account.company_id,
+        "company_name": account.company_name,
+        "role": account.role,
+    }
+    if include_admin_fields:
+        data["is_active"] = account.is_active
+        data["created_at"] = account.created_at.isoformat()
+    return data
+
+
 def build_auth_router(auth_service: AuthService) -> APIRouter:
     """Tworzy router FastAPI dla rejestracji, logowania i wylogowania."""
     router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -211,14 +310,7 @@ def build_auth_router(auth_service: AuthService) -> APIRouter:
                 password=payload.password,
                 company_name=payload.company_name,
             )
-            return {
-                "user_id": account.user_id,
-                "email": account.email,
-                "company_id": account.company_id,
-                "company_name": account.company_name,
-                "role": account.role,
-                "next_step": "/settings",
-            }
+            return {**serialize_user_account(account), "next_step": "/settings"}
         except ValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -226,14 +318,7 @@ def build_auth_router(auth_service: AuthService) -> APIRouter:
     def login(payload: LoginPayload) -> dict[str, object]:
         try:
             token, account = auth_service.login(payload.email, payload.password)
-            return {
-                "session_token": token,
-                "user_id": account.user_id,
-                "email": account.email,
-                "company_id": account.company_id,
-                "company_name": account.company_name,
-                "role": account.role,
-            }
+            return {"session_token": token, **serialize_user_account(account)}
         except AuthError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
 
@@ -243,13 +328,7 @@ def build_auth_router(auth_service: AuthService) -> APIRouter:
     ) -> dict[str, object]:
         try:
             account = auth_service.get_current_user(x_session_token)
-            return {
-                "user_id": account.user_id,
-                "email": account.email,
-                "company_id": account.company_id,
-                "company_name": account.company_name,
-                "role": account.role,
-            }
+            return serialize_user_account(account)
         except AuthError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
 
