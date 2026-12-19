@@ -22,9 +22,22 @@ class SmsDeliveryStatus(str, Enum):
     """Status automatycznej wysyłki wiadomości SMS do klienta."""
 
     SENT = "SENT"
+    DELIVERED = "DELIVERED"
     SKIPPED_PRIVATE_NUMBER = "SKIPPED_PRIVATE_NUMBER"
     SKIPPED_RATE_LIMIT = "SKIPPED_RATE_LIMIT"
     FAILED = "FAILED"
+
+    @property
+    def label_pl(self) -> str:
+        """Zwraca czytelną etykietę statusu SMS dla panelu pracownika."""
+        labels = {
+            SmsDeliveryStatus.SENT: "wysłany",
+            SmsDeliveryStatus.DELIVERED: "doręczony",
+            SmsDeliveryStatus.FAILED: "błąd",
+            SmsDeliveryStatus.SKIPPED_PRIVATE_NUMBER: "pominięty (numer zastrzeżony)",
+            SmsDeliveryStatus.SKIPPED_RATE_LIMIT: "pominięty (limit 30 min)",
+        }
+        return labels[self]
 
 
 class HandlingStatus(str, Enum):

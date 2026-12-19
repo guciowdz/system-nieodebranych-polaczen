@@ -29,3 +29,11 @@ class WebhookAuthError(MissedCallModuleError):
 
 class AuthError(MissedCallModuleError):
     """Błędne dane logowania lub nieważna sesja użytkownika."""
+
+
+class ForbiddenError(MissedCallModuleError):
+    """Brak uprawnień do wykonania operacji administracyjnej."""
+
+
+class UserNotFoundError(MissedCallModuleError):
+    """Nie znaleziono wskazanego konta użytkownika."""
