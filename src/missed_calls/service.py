@@ -254,6 +254,32 @@ class MissedCallService:
         record.handled_at = datetime.now(timezone.utc)
         return self._call_repo.update(record)
 
+    def update_sms_delivery_status(
+        self, call_id: str, new_status: SmsDeliveryStatus
+    ) -> MissedCallRecord:
+        """Aktualizuje status doręczenia SMS-a z raportu bramki (SNP-16)."""
+        allowed = {
+            SmsDeliveryStatus.SENT,
+            SmsDeliveryStatus.DELIVERED,
+            SmsDeliveryStatus.FAILED,
+        }
+        if new_status not in allowed:
+            raise ValidationError(
+                "Dozwolone statusy raportu doręczenia: SENT, DELIVERED, FAILED."
+            )
+
+        record = self._call_repo.get_by_id(call_id)
+        if record is None:
+            raise MissedCallNotFoundError(
+                f"Nie znaleziono połączenia o ID '{call_id}'."
+            )
+
+        record.sms_status = new_status
+        updated = self._call_repo.update(record)
+        if new_status == SmsDeliveryStatus.FAILED:
+            self._notifier.notify(self._build_employee_notification(updated))
+        return updated
+
     def list_notifications(self, company_id: str) -> list[EmployeeNotification]:
         """Zwraca powiadomienia pracownika dla wskazanej firmy."""
         if self._company_repo.get_by_id(company_id) is None:
