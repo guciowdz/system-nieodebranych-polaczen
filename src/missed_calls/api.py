@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hmac
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, FastAPI, Header, HTTPException
@@ -11,6 +12,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from missed_calls import __version__
+from missed_calls.admin import build_admin_router
 from missed_calls.auth import AuthService, build_auth_router
 from missed_calls.config import AppSettings, DEFAULT_SMS_TEMPLATE
 from missed_calls.exceptions import (
@@ -20,7 +22,7 @@ from missed_calls.exceptions import (
     WebhookAuthError,
 )
 from missed_calls.gateways import MockSmsGateway, PanelEmployeeNotifier
-from missed_calls.models import CallEvent, CallStatus
+from missed_calls.models import CallEvent, CallStatus, SmsDeliveryStatus
 from missed_calls.rate_limiter import SmsRateLimiter
 from missed_calls.repositories import (
     SqliteCompanyRepository,
@@ -62,10 +64,11 @@ _PANEL_HTML = """<!DOCTYPE html>
       <li><code>POST /api/v1/auth/register</code> i <code>/login</code> — konto właściciela</li>
       <li><code>PUT /api/v1/companies</code> — konfiguracja numeru i czasu oczekiwania</li>
       <li><code>PATCH /api/v1/companies/{company_id}/sms-template</code> — edycja treści SMS</li>
-      <li><code>POST /api/v1/webhooks/call-event</code> — zdarzenia od operatora</li>
-      <li><code>GET /api/v1/companies/{company_id}/missed-calls</code> — lista połączeń</li>
+      <li><code>POST /api/v1/webhooks/call-event</code> i <code>/sms-delivery</code> — zdarzenia operatora i status SMS</li>
+      <li><code>GET /api/v1/companies/{company_id}/missed-calls</code> — lista połączeń i status doręczenia SMS</li>
       <li><code>GET /api/v1/companies/{company_id}/notifications</code> — powiadomienia</li>
       <li><code>POST /api/v1/missed-calls/{call_id}/handle</code> — oznaczenie jako obsłużone</li>
+      <li><code>/api/v1/admin/users</code> i <code>/backups</code> — panel administratora i kopie zapasowe</li>
     </ul>
   </div>
 </body>
@@ -102,6 +105,13 @@ class MarkHandledPayload(BaseModel):
     """Dane pracownika oznaczającego połączenie jako obsłużone."""
 
     employee_name: str = Field(..., min_length=1, examples=["Anna Nowak"])
+
+
+class SmsDeliveryWebhookPayload(BaseModel):
+    """Raport doręczenia SMS-a zwracany przez bramkę SMS (SNP-16)."""
+
+    call_id: str = Field(..., min_length=1, examples=["call-1234567890"])
+    sms_status: SmsDeliveryStatus = Field(..., examples=["DELIVERED"])
 
 
 def _verify_webhook_secret(provided: Optional[str], expected: str) -> None:
@@ -207,6 +217,31 @@ def _build_webhook_router(
         except CompanyNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @router.post("/sms-delivery")
+    def receive_sms_delivery_report(
+        payload: SmsDeliveryWebhookPayload,
+        x_webhook_secret: Optional[str] = Header(
+            default=None, alias="X-Webhook-Secret"
+        ),
+    ) -> dict[str, object]:
+        try:
+            _verify_webhook_secret(x_webhook_secret, webhook_secret)
+            record = service.update_sms_delivery_status(
+                payload.call_id, payload.sms_status
+            )
+            return {
+                "call_id": record.call_id,
+                "sms_status": record.sms_status.value,
+                "sms_status_label": record.sms_status.label_pl,
+                "is_sms_error": record.sms_status == SmsDeliveryStatus.FAILED,
+            }
+        except WebhookAuthError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except MissedCallNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     return router
 
 
@@ -228,6 +263,8 @@ def _build_calls_router(service: MissedCallService) -> APIRouter:
                     "occurred_at": r.occurred_at.isoformat(),
                     "ring_duration_seconds": r.ring_duration_seconds,
                     "sms_status": r.sms_status.value,
+                    "sms_status_label": r.sms_status.label_pl,
+                    "is_sms_error": r.sms_status == SmsDeliveryStatus.FAILED,
                     "handling_status": r.handling_status.value,
                     "handled_by": r.handled_by,
                 }
@@ -276,6 +313,7 @@ def _build_calls_router(service: MissedCallService) -> APIRouter:
 def create_app(
     settings: Optional[AppSettings] = None,
     sms_gateway: Optional[MockSmsGateway] = None,
+    backup_dir: Optional[Path] = None,
 ) -> FastAPI:
     """Tworzy instancję aplikacji FastAPI ze wstrzykniętymi zależnościami."""
     app_settings = settings or AppSettings.from_env()
@@ -290,6 +328,7 @@ def create_app(
         rate_limiter=SmsRateLimiter(call_repo, app_settings.sms_cooldown_minutes),
     )
     auth_service = AuthService(database)
+    resolved_backup_dir = backup_dir or Path("backups")
 
     api_app = FastAPI(
         title="System obsługi nieodebranych połączeń (SNP)",
@@ -298,6 +337,9 @@ def create_app(
     )
     api_app.include_router(_build_meta_router(app_settings.environment))
     api_app.include_router(build_auth_router(auth_service))
+    api_app.include_router(
+        build_admin_router(auth_service, database, resolved_backup_dir)
+    )
     api_app.include_router(_build_company_router(service))
     api_app.include_router(_build_webhook_router(service, app_settings.webhook_secret))
     api_app.include_router(_build_calls_router(service))

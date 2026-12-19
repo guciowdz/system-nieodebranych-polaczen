@@ -202,11 +202,16 @@ class SqliteMissedCallRepository:
             SELECT occurred_at FROM missed_calls
             WHERE company_id = ?
               AND caller_number = ?
-              AND sms_status = ?
+              AND sms_status IN (?, ?)
             ORDER BY occurred_at DESC
             LIMIT 1
             """,
-            (company_id, caller_number, SmsDeliveryStatus.SENT.value),
+            (
+                company_id,
+                caller_number,
+                SmsDeliveryStatus.SENT.value,
+                SmsDeliveryStatus.DELIVERED.value,
+            ),
         ).fetchone()
         return datetime.fromisoformat(row["occurred_at"]) if row else None
 
